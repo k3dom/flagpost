@@ -9,6 +9,9 @@
         system: f {pkgs = import nixpkgs {inherit system;};}
       );
   in {
+    packages = eachSupportedSystem ({pkgs}: {
+      default = pkgs.callPackage ./nix/package.nix {};
+    });
     devShells = eachSupportedSystem ({pkgs}: {
       default = pkgs.mkShell {
         packages = with pkgs;

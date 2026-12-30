@@ -12,13 +12,21 @@ Chrome extension for X (Twitter) that
 ```sh
 direnv allow
 pnpm install
-cp .env.example .env # and fill in the token
 pnpm build
 ```
 
 Then open `chrome://extensions`, turn on Developer mode, choose **Load
 unpacked** and pick `.output/chrome-mv3`. `pnpm dev` starts a Chromium with the
 extension that reloads on changes.
+
+On NixOS, the flake's default package is the unpacked extension. Pass it to
+Chromium with home-manager:
+
+```nix
+programs.chromium.commandLineArgs = [
+  "--load-extension=${inputs.flagpost.packages.${system}.default}"
+];
+```
 
 ## Limits
 
