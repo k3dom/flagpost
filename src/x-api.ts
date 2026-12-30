@@ -1,6 +1,8 @@
 import {
   Context,
   DateTime,
+  Deferred,
+  Duration,
   Effect,
   flow,
   Layer,
@@ -9,7 +11,14 @@ import {
   Schema,
   String,
 } from 'effect'
-import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http'
+import {
+  Cookies,
+  HttpClient,
+  HttpClientRequest,
+  HttpClientResponse,
+} from 'effect/http'
+
+import { TOKEN_EVENT } from './token-event.ts'
 
 const ABOUT_ACCOUNT_QUERY_ID = 'XRqGa7EeokUU5kppkh13EA'
 
@@ -24,6 +33,7 @@ const Variables = Schema.fromJsonString(
 )
 
 const AboutAccount = Schema.Struct({
+  errors: Schema.optional(Schema.Array(Schema.Unknown)),
   // Each level is missing for some accounts, such as suspended ones
   data: Schema.Struct({
     user_result_by_screen_name: Schema.optional(
@@ -55,27 +65,71 @@ const RateLimitHeaders = Schema.Struct({
   'x-rate-limit-reset': Schema.optional(Schema.NumberFromString),
 })
 
-export class XApiError extends Schema.TaggedError<XApiError>()('XApiError', {
-  reason: Schema.Literals(['RateLimited', 'SignedOut', 'Unavailable']),
-  retryAt: Schema.DateTimeUtc,
-  cause: Schema.optional(Schema.Defect()),
-}) {
+export class RateLimitedError extends Schema.TaggedError<RateLimitedError>()(
+  'RateLimitedError',
+  {}
+) {
   override get message(): string {
-    switch (this.reason) {
-      case 'RateLimited':
-        return 'X allows no more account lookups for now.'
-      case 'SignedOut':
-        return 'X only answers account lookups for a signed-in user.'
-      case 'Unavailable':
-        return `The account lookup failed: ${globalThis.String(this.cause)}`
-    }
+    return 'X allows no more account lookups for now.'
   }
 }
 
+export class SignedOutError extends Schema.TaggedError<SignedOutError>()(
+  'SignedOutError',
+  {}
+) {
+  override get message(): string {
+    return 'X only answers account lookups for a signed-in user.'
+  }
+}
+
+export class UnavailableError extends Schema.TaggedError<UnavailableError>()(
+  'UnavailableError',
+  { cause: Schema.Defect() }
+) {
+  override get message(): string {
+    return `X couldn't answer the account lookup: ${globalThis.String(this.cause)}`
+  }
+}
+
+/** X no longer has the request or answers it in another shape. */
+export class UnsupportedError extends Schema.TaggedError<UnsupportedError>()(
+  'UnsupportedError',
+  { cause: Schema.Defect() }
+) {
+  override get message(): string {
+    return `X changed how accounts are looked up: ${globalThis.String(this.cause)}`
+  }
+}
+
+export class XApiError extends Schema.TaggedError<XApiError>()('XApiError', {
+  reason: Schema.Union([
+    RateLimitedError,
+    SignedOutError,
+    UnavailableError,
+    UnsupportedError,
+  ]),
+  retryAt: Schema.DateTimeUtc,
+}) {
+  override get message(): string {
+    return this.reason.message
+  }
+}
+
+const fail = Effect.fnUntraced(function* (
+  reason: XApiError['reason'],
+  wait: Duration.Input
+) {
+  return yield* new XApiError({
+    reason,
+    retryAt: DateTime.addDuration(yield* DateTime.now, wait),
+  })
+})
+
 export class XApi extends Context.Service<XApi>()('flagpost/XApi', {
   make: Effect.fnUntraced(function* (
-    /** The token X's web app sends for every visitor. */
-    bearerToken: string,
+    /** The token X's web app sends for every visitor, once it is known. */
+    bearerToken: Effect.Effect<string>,
     /** The token of the user's session, none if signed out. */
     csrfToken: Effect.Effect<Option.Option<string>>
   ) {
@@ -83,7 +137,6 @@ export class XApi extends Context.Service<XApi>()('flagpost/XApi', {
       HttpClient.mapRequest(
         flow(
           HttpClientRequest.prependUrl('https://x.com/i/api/graphql'),
-          HttpClientRequest.bearerToken(bearerToken),
           HttpClientRequest.setHeaders({
             // X translates the names of countries
             'accept-language': 'en',
@@ -95,21 +148,9 @@ export class XApi extends Context.Service<XApi>()('flagpost/XApi', {
       )
     )
 
-    /**
-     * Where X says the account is based. `limitedUntil` is set once lookups
-     * should stop until then.
-     */
-    const lookUp = Effect.fn('XApi.lookUp')(
-      function* (handle: string) {
+    const request = Effect.fnUntraced(
+      function* (handle: string, bearer: string, csrf: string) {
         const now = yield* DateTime.now
-        const token = yield* csrfToken
-        if (Option.isNone(token)) {
-          return yield* new XApiError({
-            reason: 'SignedOut',
-            retryAt: DateTime.add(now, { minutes: 1 }),
-          })
-        }
-
         const response = yield* http.get(
           `/${ABOUT_ACCOUNT_QUERY_ID}/AboutAccountQuery`,
           {
@@ -118,7 +159,10 @@ export class XApi extends Context.Service<XApi>()('flagpost/XApi', {
                 screenName: handle,
               }),
             },
-            headers: { 'x-csrf-token': token.value },
+            headers: {
+              authorization: `Bearer ${bearer}`,
+              'x-csrf-token': csrf,
+            },
           }
         )
 
@@ -132,19 +176,27 @@ export class XApi extends Context.Service<XApi>()('flagpost/XApi', {
           Option.getOrElse(() => DateTime.add(now, { minutes: 15 }))
         )
         if (response.status === 429) {
-          return yield* new XApiError({ reason: 'RateLimited', retryAt: reset })
+          return yield* new XApiError({
+            reason: new RateLimitedError(),
+            retryAt: reset,
+          })
         }
 
-        const { data } = yield* HttpClientResponse.filterStatusOk(
+        const { data, errors } = yield* HttpClientResponse.filterStatusOk(
           response
         ).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(AboutAccount)))
+        const user = data.user_result_by_screen_name?.result
+        if (user == null && errors !== undefined && errors.length > 0) {
+          return yield* fail(
+            new UnavailableError({ cause: errors }),
+            '1 minute'
+          )
+        }
+
         const remaining = limit['x-rate-limit-remaining']
         return {
           basedIn: pipe(
-            Option.fromNullishOr(
-              data.user_result_by_screen_name?.result?.about_profile
-                ?.account_based_in
-            ),
+            Option.fromNullishOr(user?.about_profile?.account_based_in),
             Option.filter(String.isNonEmpty)
           ),
           limitedUntil:
@@ -154,19 +206,33 @@ export class XApi extends Context.Service<XApi>()('flagpost/XApi', {
         }
       },
       Effect.timeout('10 seconds'),
-      Effect.catchIf(
-        (error) => error._tag !== 'XApiError',
-        Effect.fnUntraced(function* (cause) {
-          return yield* new XApiError({
-            reason: 'Unavailable',
-            retryAt: DateTime.add(yield* DateTime.now, { minutes: 1 }),
-            cause,
-          })
-        })
-      ),
+      Effect.catchTags({
+        HttpClientError: (cause) =>
+          cause.reason._tag === 'DecodeError' ||
+          (cause.reason._tag === 'StatusCodeError' &&
+            [400, 404].includes(cause.reason.response.status))
+            ? fail(new UnsupportedError({ cause }), '15 minutes')
+            : fail(new UnavailableError({ cause }), '1 minute'),
+        SchemaError: (cause) =>
+          fail(new UnsupportedError({ cause }), '15 minutes'),
+        TimeoutError: (cause) =>
+          fail(new UnavailableError({ cause }), '1 minute'),
+      }),
       // X's own requests don't carry tracing headers
       Effect.provideService(HttpClient.TracerPropagationEnabled, false)
     )
+
+    /**
+     * Where X says the account is based. `limitedUntil` is set once lookups
+     * should stop until then.
+     */
+    const lookUp = Effect.fn('XApi.lookUp')(function* (handle: string) {
+      const csrf = yield* csrfToken
+      if (Option.isNone(csrf)) {
+        return yield* fail(new SignedOutError(), '1 minute')
+      }
+      return yield* request(handle, yield* bearerToken, csrf.value)
+    })
 
     return { lookUp }
   }),
@@ -174,10 +240,28 @@ export class XApi extends Context.Service<XApi>()('flagpost/XApi', {
 
 export const layer = Layer.effect(
   XApi,
-  XApi.make(
-    import.meta.env.WXT_X_BEARER_TOKEN,
-    Effect.sync(() =>
-      Option.fromUndefinedOr(/(?:^|; )ct0=([^;]+)/.exec(document.cookie)?.[1])
+  Effect.gen(function* () {
+    const bearerToken = yield* Deferred.make<string>()
+    const listener = (event: Event) => {
+      if (event instanceof CustomEvent && String.isString(event.detail)) {
+        event.preventDefault()
+        Deferred.doneUnsafe(bearerToken, Effect.succeed(event.detail))
+      }
+    }
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        document.addEventListener(TOKEN_EVENT, listener)
+      }),
+      () =>
+        Effect.sync(() => {
+          document.removeEventListener(TOKEN_EVENT, listener)
+        })
     )
-  )
+    return yield* XApi.make(
+      Deferred.await(bearerToken),
+      Effect.sync(() =>
+        Option.fromUndefinedOr(Cookies.parseHeader(document.cookie)['ct0'])
+      )
+    )
+  })
 )

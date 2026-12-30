@@ -1,5 +1,5 @@
 import { countries } from 'country-flag-icons'
-import { Array, Option, Order, pipe, String } from 'effect'
+import { Array, Option, Order, pipe, Record, String } from 'effect'
 
 export interface Place {
   /** The ISO code of a country or the name of a region. */
@@ -9,15 +9,13 @@ export interface Place {
   readonly flag: string
 }
 
-// CLDR names of codes that aren't places an account can be based in
-const EXCLUDED = ['EU', 'XA', 'XC', 'XO']
-
 const names = new Intl.DisplayNames('en', { type: 'region', fallback: 'none' })
 
 const allCountries: ReadonlyArray<Place> = pipe(
   countries,
   Array.filter(
-    (code) => /^[A-Z]{2}$/.test(code) && !Array.contains(EXCLUDED, code)
+    // Not places an account can be based in
+    (code) => /^[A-Z]{2}$/.test(code) && !/^(?:EU|XA|XC|XO)$/.test(code)
   ),
   Array.flatMap((code) => {
     const name = names.of(code)
@@ -48,21 +46,12 @@ const regions: ReadonlyArray<Place> = pipe(
   Array.map((name) => ({ id: name, name, flag: 'globe' }))
 )
 
-const byName = Order.mapInput(
-  Order.make<string>((a, b) => {
-    const order = a.localeCompare(b, 'en')
-    if (order === 0) {
-      return 0
-    }
-    return order < 0 ? -1 : 1
-  }),
-  (place: Place) => place.name
-)
-
 export const all: ReadonlyArray<Place> = pipe(
   allCountries,
   Array.appendAll(regions),
-  Array.sort(byName)
+  Array.sort(
+    Order.make<Place>((a, b) => String.localeCompare(a.name, b.name, ['en']))
+  )
 )
 
 const normalize = (name: string) =>
@@ -129,7 +118,7 @@ const ALIASES: Record<string, string> = {
 const byId = new Map(Array.map(all, (place) => [place.id, place]))
 const byNormalizedName = new Map([
   ...Array.map(all, (place) => [normalize(place.name), place] as const),
-  ...Array.flatMap(Object.entries(ALIASES), ([name, id]) => {
+  ...Array.flatMap(Record.toEntries(ALIASES), ([name, id]) => {
     const place = byId.get(id)
     return place === undefined ? [] : [[normalize(name), place] as const]
   }),

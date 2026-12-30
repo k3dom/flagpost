@@ -6,6 +6,7 @@ import {
   Effect,
   Layer,
   Option,
+  pipe,
   Schedule,
   Stream,
   SubscriptionRef,
@@ -18,9 +19,13 @@ import * as XApi from '#/x-api.ts'
 
 import * as Timeline from './timeline.ts'
 
-const program = Effect.gen(function* () {
+const program = Effect.fnUntraced(function* (isInvalid: () => boolean) {
   const store = yield* Store.Store
   const api = yield* XApi.XApi
+
+  // The extension was updated or removed. Without its storage nothing would
+  // uncover the posts again.
+  yield* Effect.addFinalizer(() => Effect.sync(Timeline.clear))
 
   const render = () => {
     Timeline.render(SubscriptionRef.getUnsafe(store.state))
@@ -45,6 +50,9 @@ const program = Effect.gen(function* () {
     Effect.forkScoped
   )
 
+  // An account X keeps failing for must not hold up the others
+  const failures = new Map<string, number>()
+
   const lookUp = Effect.fnUntraced(
     function* (handle: string) {
       const { basedIn, limitedUntil } = yield* api.lookUp(handle)
@@ -54,14 +62,22 @@ const program = Effect.gen(function* () {
       })
       if (Option.isSome(limitedUntil)) {
         yield* store.setPause({
-          reason: 'RateLimited',
+          reason: 'RateLimitedError',
           until: limitedUntil.value,
         })
       }
     },
-    Effect.catchTag('XApiError', (error) =>
-      store.setPause({ reason: error.reason, until: error.retryAt })
-    )
+    (effect, handle) =>
+      Effect.catchTag(
+        effect,
+        'XApiError',
+        Effect.fnUntraced(function* ({ reason, retryAt }) {
+          if (reason._tag === 'UnavailableError') {
+            failures.set(handle, (failures.get(handle) ?? 0) + 1)
+          }
+          yield* store.setPause({ reason: reason._tag, until: retryAt })
+        })
+      )
   )
 
   // X allows few lookups, so only what the user is about to see gets one
@@ -70,39 +86,38 @@ const program = Effect.gen(function* () {
     const now = yield* DateTime.now
     if (
       document.visibilityState === 'hidden' ||
-      Option.exists(state.pause, (pause) =>
-        DateTime.isGreaterThan(pause.until, now)
-      )
+      Option.isSome(Store.activePause(state, now))
     ) {
       return
     }
     yield* Effect.forEach(
-      Array.take(Timeline.unknownHandles(state), 3),
+      pipe(
+        Timeline.unknownHandles(state),
+        Array.filter((handle) => (failures.get(handle) ?? 0) < 3),
+        Array.take(3)
+      ),
       lookUp,
       { concurrency: 'unbounded', discard: true }
     )
-  }).pipe(Effect.repeat(Schedule.spaced('1 second')))
+  }).pipe(
+    Effect.repeat({
+      schedule: Schedule.spaced('1 second'),
+      while: () => !isInvalid(),
+    })
+  )
 })
 
 export default defineContentScript({
   matches: ['https://x.com/*'],
   runAt: 'document_start',
   main: (context) => {
-    program.pipe(
+    program(() => context.isInvalid).pipe(
       Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
           Store.layer,
           XApi.layer.pipe(Layer.provide(FetchHttpClient.layer))
         )
-      ),
-      // An update of the extension leaves this script without its storage
-      Effect.raceFirst(
-        Effect.callback<void>((resume) => {
-          context.onInvalidated(() => {
-            resume(Effect.void)
-          })
-        })
       ),
       BrowserRuntime.runMain
     )

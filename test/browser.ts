@@ -47,7 +47,10 @@ beforeEach(async () => {
   await context.route(/^https?:/, async (route) => {
     const request = route.request()
     const url = new URL(request.url())
-    if (url.pathname.endsWith('/AboutAccountQuery')) {
+    if (
+      url.pathname.endsWith('/AboutAccountQuery') &&
+      request.headers()['authorization'] === 'Bearer page-token'
+    ) {
       const { screenName } = JSON.parse(
         url.searchParams.get('variables') ?? '{}'
       ) as { screenName: string }
@@ -69,7 +72,7 @@ beforeEach(async () => {
         contentType: 'text/html',
         headers: {
           'content-security-policy':
-            "default-src 'self'; img-src 'self'; style-src 'unsafe-inline'",
+            "default-src 'self'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
         },
         body: x.html,
       })

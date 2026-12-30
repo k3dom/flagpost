@@ -6,6 +6,8 @@ import type * as Store from '#/store.ts'
 
 import * as Page from './page.ts'
 
+// Read once, since it throws after an update of the extension
+const baseUrl = browser.runtime.getURL('/')
 const badges = new WeakMap<Element, HTMLImageElement>()
 const covers = new WeakMap<HTMLElement, HTMLElement>()
 /** Keys of the covered posts the user chose to view. */
@@ -15,7 +17,7 @@ const flagOf = (basedIn: string) => {
   const place = Place.parse(basedIn)
   const flag = document.createElement('img')
   flag.className = 'flagpost-flag'
-  flag.src = `${browser.runtime.getURL('/')}flags/${Option.match(place, {
+  flag.src = `${baseUrl}flags/${Option.match(place, {
     onNone: () => 'globe',
     onSome: (known) => known.flag,
   })}.svg`
@@ -61,12 +63,17 @@ const makeCover = (basedIn: string, onView: () => void) => {
   return cover
 }
 
+const uncover = (post: HTMLElement) => {
+  covers.get(post)?.remove()
+  covers.delete(post)
+  delete post.dataset['flagpost']
+}
+
 const renderPost = (
   post: HTMLElement,
   key: string,
   blocked: Option.Option<string>,
-  mode: Store.Settings['mode'],
-  rerender: () => void
+  mode: Store.Settings['mode']
 ) => {
   const current = covers.get(post)
   const covered =
@@ -81,7 +88,7 @@ const renderPost = (
       current?.remove()
       const cover = makeCover(covered.value, () => {
         viewed.add(key)
-        rerender()
+        uncover(post)
       })
       cover.dataset['key'] = key
       post.append(cover)
@@ -91,12 +98,9 @@ const renderPost = (
     return
   }
 
-  current?.remove()
-  covers.delete(post)
+  uncover(post)
   if (mode === 'Hide' && Option.isSome(blocked)) {
     post.dataset['flagpost'] = 'hide'
-  } else {
-    delete post.dataset['flagpost']
   }
 }
 
@@ -125,12 +129,18 @@ export const render = (state: Store.State) => {
               Array.contains(state.settings.blocked, place.id)
             )
         ),
-        state.settings.mode,
-        () => {
-          render(state)
-        }
+        state.settings.mode
       )
     }
+  }
+}
+
+/** Shows all posts again. */
+export const clear = () => {
+  for (const post of document.querySelectorAll<HTMLElement>(
+    '[data-flagpost]'
+  )) {
+    uncover(post)
   }
 }
 

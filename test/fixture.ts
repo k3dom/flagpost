@@ -100,4 +100,17 @@ export const page = (
     ${profile === undefined ? '' : profileHeader(app, profile)}
     <ul id="posts">${posts(app, items)}</ul>
   </main>
+  <script>
+    // X's own request, whose token the extension reads
+    ${
+      app === 'classic'
+        ? `const request = new XMLHttpRequest()
+           request.open('GET', '/i/api/graphql/id/HomeTimeline')
+           request.setRequestHeader('authorization', 'Bearer page-token')
+           request.send()`
+        : `fetch('/i/api/graphql/id/HomeTimeline', {
+             headers: { authorization: 'Bearer page-token' },
+           }).catch(() => {})`
+    }
+  </script>
 </html>`

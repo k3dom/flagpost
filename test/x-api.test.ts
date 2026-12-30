@@ -1,5 +1,5 @@
 import { describe, it } from '@effect/vitest'
-import { deepStrictEqual, strictEqual } from '@effect/vitest/utils'
+import { assertNone, deepStrictEqual, strictEqual } from '@effect/vitest/utils'
 import { DateTime, Effect, Option } from 'effect'
 import { HttpClient, HttpClientResponse } from 'effect/http'
 
@@ -25,7 +25,7 @@ const lookUp = (
   init: ResponseInit = {},
   token: Option.Option<string> = Option.some('token')
 ) =>
-  XApi.XApi.make('bearer', Effect.succeed(token)).pipe(
+  XApi.XApi.make(Effect.succeed('bearer'), Effect.succeed(token)).pipe(
     Effect.flatMap((api) => api.lookUp('jack')),
     Effect.provideService(
       HttpClient.HttpClient,
@@ -62,7 +62,7 @@ describe('lookUp', () => {
     { name: 'no user', body: { data: {} } },
   ])('returns none for an account with $name', ({ body }) =>
     Effect.gen(function* () {
-      deepStrictEqual((yield* lookUp(body)).basedIn, Option.none())
+      assertNone((yield* lookUp(body)).basedIn)
     })
   )
 
@@ -85,37 +85,42 @@ describe('lookUp', () => {
 
   it.effect('fails until the reset once X limits lookups', () =>
     Effect.gen(function* () {
-      const error = yield* Effect.flip(
-        lookUp(
-          {},
-          {
-            status: 429,
-            headers: { 'x-rate-limit-reset': `${RESET_SECONDS}` },
-          }
-        )
-      )
-      strictEqual(error.reason, 'RateLimited')
+      const error = yield* lookUp(
+        {},
+        {
+          status: 429,
+          headers: { 'x-rate-limit-reset': `${RESET_SECONDS}` },
+        }
+      ).pipe(Effect.flip)
+      strictEqual(error.reason._tag, 'RateLimitedError')
       deepStrictEqual(error.retryAt, reset)
     })
   )
 
   it.effect.each([
-    { status: 404, body: {} },
-    { status: 500, body: {} },
-    { status: 200, body: { errors: [{ message: 'Timeout' }] } },
-  ])('fails as unavailable on status $status with $body', ({ status, body }) =>
-    Effect.gen(function* () {
-      const error = yield* Effect.flip(lookUp(body, { status }))
-      strictEqual(error.reason, 'Unavailable')
-    })
+    { status: 500, body: {}, reason: 'UnavailableError' },
+    {
+      status: 200,
+      body: { errors: [{ message: 'Timeout' }], data: {} },
+      reason: 'UnavailableError',
+    },
+    { status: 404, body: {}, reason: 'UnsupportedError' },
+    { status: 200, body: { user: {} }, reason: 'UnsupportedError' },
+  ])(
+    'fails with $reason on status $status with $body',
+    ({ status, body, reason }) =>
+      Effect.gen(function* () {
+        const error = yield* lookUp(body, { status }).pipe(Effect.flip)
+        strictEqual(error.reason._tag, reason)
+      })
   )
 
   it.effect('fails as signed out without a session', () =>
     Effect.gen(function* () {
-      const error = yield* Effect.flip(
-        lookUp(about('Germany'), {}, Option.none())
+      const error = yield* lookUp(about('Germany'), {}, Option.none()).pipe(
+        Effect.flip
       )
-      strictEqual(error.reason, 'SignedOut')
+      strictEqual(error.reason._tag, 'SignedOutError')
     })
   )
 })

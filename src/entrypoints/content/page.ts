@@ -20,12 +20,14 @@ const HOVER_ANCHOR = '[data-anchor-to-hovered-child]'
 const handleIn = (element: Element) =>
   pipe(
     Array.fromIterable(element.querySelectorAll('span')),
+    Array.flatMap((span) => {
+      const handle = /^\s*@(\w{1,15})\s*$/.exec(span.textContent)?.[1]
+      return handle === undefined
+        ? []
+        : [{ span, handle: handle.toLowerCase() }]
+    }),
     // A display name can look like a handle, and comes first
-    Array.findLast((span) => /^@\w{1,15}$/.test(span.textContent.trim())),
-    Option.map((span) => ({
-      span,
-      handle: span.textContent.trim().slice(1).toLowerCase(),
-    }))
+    Array.last
   )
 
 const postOf = (element: Element): Option.Option<HTMLElement> => {
@@ -160,7 +162,7 @@ export const postKey = (author: Author, post: HTMLElement) => {
 
 /** Whether the page is the profile of the account or one of its posts. */
 export const isPageOf = (handle: string) =>
-  window.location.pathname.split('/')[1]?.toLowerCase() === handle
+  /^\/(\w+)/.exec(window.location.pathname)?.[1]?.toLowerCase() === handle
 
 /** Whether the element is on screen or about to be scrolled there. */
 export const isNearViewport = (element: Element) => {

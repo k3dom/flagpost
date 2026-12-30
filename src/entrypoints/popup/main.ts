@@ -5,6 +5,7 @@ import {
   Effect,
   Option,
   pipe,
+  Result,
   Stream,
   SubscriptionRef,
 } from 'effect'
@@ -15,25 +16,26 @@ import * as Store from '#/store.ts'
 
 const pauseText = (pause: Store.Pause) => {
   switch (pause.reason) {
-    case 'RateLimited':
+    case 'RateLimitedError':
       return `X limits how many accounts can be looked up. New flags appear again at ${DateTime.formatLocal(pause.until, { timeStyle: 'short' })}.`
-    case 'SignedOut':
+    case 'SignedOutError':
       return 'Sign in to X to see flags.'
-    case 'Unavailable':
+    case 'UnavailableError':
       return "Couldn't look up accounts on X. Trying again shortly."
+    case 'UnsupportedError':
+      return 'X changed how accounts are looked up. Flagpost needs an update to show new flags.'
   }
 }
 
-const query = <E extends Element>(
+const query = Effect.fnUntraced(function* <E extends Element>(
   selector: string,
   type: new () => E
-): Effect.Effect<E> =>
-  Effect.suspend(() => {
-    const element = document.querySelector(selector)
-    return element instanceof type
-      ? Effect.succeed(element)
-      : Effect.die(`The popup has no ${selector}`)
-  })
+) {
+  const element = document.querySelector(selector)
+  return element instanceof type
+    ? element
+    : yield* Effect.die(`The popup has no ${selector}`)
+})
 
 const program = Effect.gen(function* () {
   const store = yield* Store.Store
@@ -53,8 +55,11 @@ const program = Effect.gen(function* () {
     Array.contains(settings.blocked, place.id)
   // Blocked ones first as the popup opens, without jumping on a change
   const rows = pipe(
-    Array.filter(Place.all, isBlocked),
-    Array.appendAll(Array.filter(Place.all, (place) => !isBlocked(place))),
+    Place.all,
+    Array.partition((place) =>
+      isBlocked(place) ? Result.succeed(place) : Result.fail(place)
+    ),
+    ([blocked, others]) => [...blocked, ...others],
     Array.map((place) => {
       const flag = document.createElement('img')
       flag.src = `${browser.runtime.getURL('/')}flags/${place.flag}.svg`
@@ -112,9 +117,7 @@ const program = Effect.gen(function* () {
     Stream.runForEach(
       Effect.fnUntraced(function* (state) {
         const now = yield* DateTime.now
-        const pause = Option.filter(state.pause, ({ until }) =>
-          DateTime.isGreaterThan(until, now)
-        )
+        const pause = Store.activePause(state, now)
         pauseElement.hidden = Option.isNone(pause)
         pauseElement.textContent = Option.match(pause, {
           onNone: () => '',

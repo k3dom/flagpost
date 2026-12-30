@@ -2,7 +2,6 @@ import {
   Array,
   Context,
   DateTime,
-  Duration,
   Effect,
   HashMap,
   Layer,
@@ -11,8 +10,8 @@ import {
   Queue,
   Record,
   Schema,
+  Semaphore,
   Stream,
-  String,
   SubscriptionRef,
 } from 'effect'
 import { browser, type Browser } from 'wxt/browser'
@@ -33,7 +32,12 @@ export const Account = Schema.Struct({
 export type Account = typeof Account.Type
 
 export const Pause = Schema.Struct({
-  reason: Schema.Literals(['RateLimited', 'SignedOut', 'Unavailable']),
+  reason: Schema.Literals([
+    'RateLimitedError',
+    'SignedOutError',
+    'UnavailableError',
+    'UnsupportedError',
+  ]),
   until: Schema.DateTimeUtcFromMillis,
 })
 export type Pause = typeof Pause.Type
@@ -54,7 +58,13 @@ export class StoreError extends Schema.TaggedError<StoreError>()('StoreError', {
   }
 }
 
-const ACCOUNT_PREFIX = 'account:'
+const ACCOUNT_KEY = /^account:(.+)$/
+
+/** The pause that lookups are in, none if the last one is over. */
+export const activePause = (state: State, now: DateTime.Utc) =>
+  Option.filter(state.pause, (pause) =>
+    DateTime.isGreaterThan(pause.until, now)
+  )
 
 const initial: State = {
   settings: { mode: 'Cover', blocked: [] },
@@ -70,8 +80,8 @@ const apply = (
   settings:
     'settings' in items
       ? pipe(
-          items['settings'],
-          Schema.decodeUnknownOption(Settings),
+          Option.fromUndefinedOr(items['settings']),
+          Option.map(Schema.decodeUnknownSync(Settings)),
           Option.getOrElse(() => initial.settings)
         )
       : state.settings,
@@ -81,8 +91,8 @@ const apply = (
       : state.pause,
   accounts: HashMap.mutate(state.accounts, (accounts) => {
     for (const [key, item] of Record.toEntries(items)) {
-      if (String.startsWith(ACCOUNT_PREFIX)(key)) {
-        const handle = key.slice(ACCOUNT_PREFIX.length)
+      const handle = ACCOUNT_KEY.exec(key)?.[1]
+      if (handle !== undefined) {
         Option.match(Schema.decodeUnknownOption(Account)(item), {
           onNone: () => HashMap.remove(accounts, handle),
           onSome: (account) => HashMap.set(accounts, handle, account),
@@ -91,15 +101,6 @@ const apply = (
     }
   }),
 })
-
-const isExpired = (account: Account, now: DateTime.Utc) =>
-  DateTime.isLessThan(
-    DateTime.addDuration(
-      account.checkedAt,
-      Option.isSome(account.basedIn) ? Duration.days(30) : Duration.days(1)
-    ),
-    now
-  )
 
 /**
  * State that all tabs and the popup share through the browser's extension
@@ -148,7 +149,13 @@ export class Store extends Context.Service<Store>()('flagpost/Store', {
     const now = yield* DateTime.now
     const expired = pipe(
       SubscriptionRef.getUnsafe(state).accounts,
-      HashMap.filter((account) => isExpired(account, now)),
+      HashMap.filter((account) =>
+        pipe(
+          account.checkedAt,
+          DateTime.add({ days: Option.isSome(account.basedIn) ? 30 : 1 }),
+          DateTime.isLessThan(now)
+        )
+      ),
       HashMap.keys,
       Array.fromIterable
     )
@@ -158,9 +165,7 @@ export class Store extends Context.Service<Store>()('flagpost/Store', {
         accounts: HashMap.removeMany(current.accounts, expired),
       }))
       yield* use((storage) =>
-        storage.remove(
-          Array.map(expired, (handle) => `${ACCOUNT_PREFIX}${handle}`)
-        )
+        storage.remove(Array.map(expired, (handle) => `account:${handle}`))
       )
     }
 
@@ -180,18 +185,28 @@ export class Store extends Context.Service<Store>()('flagpost/Store', {
       })
     })
 
+    const pauseLock = yield* Semaphore.make(1)
+    /** Keeps the current pause if it lasts longer. */
     const setPause = Effect.fn('Store.setPause')(function* (pause: Pause) {
+      const current = SubscriptionRef.getUnsafe(state).pause
+      if (
+        Option.exists(current, ({ until }) =>
+          DateTime.isGreaterThan(until, pause.until)
+        )
+      ) {
+        return
+      }
       yield* write({
         pause: yield* Schema.encodeEffect(Pause)(pause).pipe(Effect.orDie),
       })
-    })
+    }, pauseLock.withPermits(1))
 
     const setAccount = Effect.fn('Store.setAccount')(function* (
       handle: string,
       account: Account
     ) {
       yield* write({
-        [`${ACCOUNT_PREFIX}${handle}`]: yield* Schema.encodeEffect(Account)(
+        [`account:${handle}`]: yield* Schema.encodeEffect(Account)(
           account
         ).pipe(Effect.orDie),
       })

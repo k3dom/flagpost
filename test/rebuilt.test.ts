@@ -1,3 +1,3 @@
-import { suite } from './suite.ts'
+import * as Suite from './suite.ts'
 
-suite('rebuilt')
+Suite.run('rebuilt')
