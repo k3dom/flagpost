@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Flagpost</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <p id="pause" role="status" hidden></p>
+
+    <fieldset id="mode">
+      <legend>Posts from blocked countries</legend>
+      <label
+        ><input type="radio" name="mode" value="Cover" />Cover with a View
+        button</label
+      >
+      <label
+        ><input type="radio" name="mode" value="Hide" />Hide completely</label
+      >
+    </fieldset>
+
+    <fieldset id="places">
+      <legend>Blocked countries</legend>
+      <input
+        id="search"
+        type="search"
+        placeholder="Search"
+        aria-label="Search countries"
+        autocomplete="off"
+        autofocus
+      />
+      <ul></ul>
+      <p id="empty" hidden>No matches</p>
+    </fieldset>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

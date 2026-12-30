@@ -1,0 +1,89 @@
+.flagpost-flag {
+  flex-shrink: 0;
+  display: inline-block;
+  width: 1.2em;
+  height: 0.8em;
+  margin-inline: 4px;
+  border-radius: 2px;
+  vertical-align: baseline;
+  align-self: center;
+
+  /* Keeps white and black flags apart from the page */
+  &:not([src$='/globe.svg']) {
+    outline: 1px solid rgb(113 118 123 / 40%);
+  }
+}
+
+[data-flagpost='hide'],
+[data-flagpost='cover'] > :not(.flagpost-cover) {
+  display: none !important;
+}
+
+/* The row that X draws around a post */
+[data-testid='cellInnerDiv']:has(article[data-flagpost='hide']):not(
+    :has(article:not([data-flagpost='hide'], [data-flagpost='hide'] *))
+  ) {
+  display: none !important;
+}
+
+/* The rebuilt app keeps the old height of a row that measures 0 */
+html[data-app-version]
+  li:has(article[data-flagpost='hide']):not(
+    :has(article:not([data-flagpost='hide'], [data-flagpost='hide'] *))
+  ) {
+  block-size: 1px !important;
+  min-block-size: 0 !important;
+  margin-block: 0 !important;
+  padding-block: 0 !important;
+  border-block-width: 0 !important;
+  visibility: hidden !important;
+
+  > * {
+    display: none !important;
+  }
+}
+
+.flagpost-cover {
+  /* Readable on X's light and dark backgrounds */
+  --flagpost-muted: #71767b;
+
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  color: var(--flagpost-muted);
+  font:
+    15px / 20px 'TwitterChirp',
+    system-ui,
+    sans-serif;
+  cursor: default;
+
+  div[role='link'] > & {
+    padding-inline: 12px;
+  }
+
+  > .flagpost-flag {
+    margin: 0;
+  }
+
+  > button {
+    margin-inline-start: auto;
+    padding: 4px 14px;
+    border: 1px solid var(--flagpost-muted);
+    border-radius: 999px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  > button:hover {
+    background: rgb(113 118 123 / 15%);
+  }
+
+  > button:focus-visible {
+    outline: 2px solid #1d9bf0;
+    outline-offset: 2px;
+  }
+}

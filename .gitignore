@@ -1,0 +1,21 @@
+# Dependencies
+node_modules
+
+# Build
+.output
+.wxt
+dist
+coverage
+*.tsbuildinfo
+stats.html
+
+# Env
+.env
+.env*.local
+*.local
+.direnv
+
+# IDE
+.vscode
+.idea
+.DS_Store

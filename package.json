@@ -1,0 +1,40 @@
+{
+  "name": "flagpost",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shows where X accounts are based and blocks posts by country.",
+  "type": "module",
+  "imports": {
+    "#/*": "./src/*"
+  },
+  "scripts": {
+    "prepare": "effect-tsgo patch --no-typescript --oxlint --tsrs && wxt prepare",
+    "dev": "wxt",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "test": "vitest run",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "lint": "effect-tsgo --tsrs-lint oxlint",
+    "check": "pnpm run lint && pnpm run format:check"
+  },
+  "dependencies": {
+    "@effect/platform-browser": "4.2.2",
+    "country-flag-icons": "1.6.20",
+    "effect": "4.2.2"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.79.0",
+    "@effect/vitest": "4.2.2",
+    "@types/node": "26.6.12",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
+    "playwright-core": "1.66.1",
+    "tsrs": "7.1.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.4",
+    "vitest": "5.1.2",
+    "wxt": "0.21.5"
+  },
+  "packageManager": "pnpm@12.30.1"
+}
